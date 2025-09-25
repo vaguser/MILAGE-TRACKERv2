@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Daily Vehicle Mileage Tracker (Fixed)</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 12px; }
+  input, textarea { margin: 4px 0; padding: 6px; font-size: 14px; width:100%; box-sizing:border-box; }
+  label { font-weight: bold; display:block; margin-top:8px; }
+  table { border-collapse: collapse; width: 100%; margin-top:12px; font-size:13px; }
+  th, td { border:1px solid #222; padding:6px; text-align:center; vertical-align:middle; }
+  th { background:#eee; }
+  .button-group { display:flex; gap:8px; margin-top:8px; }
+  .button-group button { flex:1; padding:6px; font-size:13px; }
+  .totals-section { margin-top:12px; padding:8px; border-radius:6px; background:#fafafa; border:1px solid #ddd; }
+  td button { margin:0 4px; padding:4px 8px; font-size:12px; }
+</style>
+</head>
+<body>
+<h2>Daily Vehicle Mileage Tracker</h2>
+
+<div>
+  <label>Vehicle Registration</label>
+  <input id="vehicleReg" placeholder="Enter vehicle registration">
+
+  <label>Date</label>
+  <input id="tripDate" type="date">
+
+  <label>Time</label>
+  <input id="tripTime" type="time">
+
+  <label>Start Odometer (miles)</label>
+  <input id="startOdo" type="number" step="any" placeholder="e.g., 10000">
+
+  <label>End Odometer (miles)</label>
+  <input id="endOdo" type="number" step="any" placeholder="e.g., 10050">
+
+  <label>Total Mileage (miles)</label>
+  <input id="totalOdo" type="number" readonly>
+
+  <label>Fuel (litres)</label>
+  <input id="fuelLitres" type="number" step="any" placeholder="e.g., 77">
+
+  <label>Fuel Price (pence per litre)</label>
+  <input id="fuelPrice" type="number" step="any" placeholder="e.g., 141.9">
+
+  <label>Fuel Cost (£)</label>
+  <input id="fuelCost" type="number" readonly>
+
+  <label>Notes</label>
+  <textarea id="notes" rows="2" placeholder="e.g., Business trip"></textarea>
+
+  <div class="button-group">
+    <button id="saveBtn">Save Entry</button>
+    <button id="clearBtn">Clear Form</button>
+  </div>
+</div>
+
+<hr>
+
+<div>
+  <h3>Ledger</h3>
+  <label>Filter by month</label>
+  <input id="monthFilter" type="month">
+  <div class="button-group" style="margin-top:6px">
+    <button id="filterBtn">Apply Filter</button>
+    <button id="clearFilterBtn">Clear Filter</button>
+  </div>
+</div>
+
+<div class="totals-section">
+  <h4>Monthly Totals</h4>
+  <p>Total Mileage: <span id="monthlyTotalMileage">0</span> miles</p>
+  <p>Total Fuel Cost: £<span id="monthlyTotalCost">0.00</span></p>
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Vehicle</th><th>Date</th><th>Time</th><th>Start Odo</th><th>End Odo</th>
+      <th>Total Mileage</th><th>Fuel (L)</th><th>Price (p/L)</th><th>Fuel Cost (£)</th><th>Notes</th><th>Actions</th>
+    </tr>
+  </thead>
+  <tbody id="ledgerBody"></tbody>
+</table>
+
+<div class="button-group" style="margin-top:12px">
+  <button id="csvBtn">Export CSV</button>
+  <button id="xlsxBtn">Export Excel</button>
+  <button id="pdfBtn">Export PDF</button>
+</div>
+
+<!-- libs -->
+<script src="https://unpkg.com/xlsx/dist/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
+
+<script>
+/* DOM refs */
+const vehicleRegInput = document.getElementById('vehicleReg');
+const tripDateInput     = document.getElementById('tripDate');
+const tripTimeInput     = document.getElementById('tripTime');
+const startOdoInput     = document.getElementById('startOdo');
+const endOdoInput       = document.getElementById('endOdo');
+const totalOdoInput     = document.getElementById('totalOdo');
+const fuelLitresInput   = document.getElementById('fuelLitres');
+const fuelPriceInput    = document.getElementById('fuelPrice'); // pence per litre
+const fuelCostInput     = document.getElementById('fuelCost');
+const notesInput        = document.getElementById('notes');
+const ledgerBody        = document.getElementById('ledgerBody');
+const monthFilterInput  = document.getElementById('monthFilter');
+const monthlyTotalMileage = document.getElementById('monthlyTotalMileage');
+const monthlyTotalCost    = document.getElementById('monthlyTotalCost');
+
+const saveBtn = document.getElementById('saveBtn');
+const clearBtn = document.getElementById('clearBtn');
+const filterBtn = document.getElementById('filterBtn');
+const clearFilterBtn = document.getElementById('clearFilterBtn');
+const csvBtn = document.getElementById('csvBtn');
+const xlsxBtn = document.getElementById('xlsxBtn');
+const pdfBtn = document.getElementById('pdfBtn');
+
+const LEDGER_KEY = 'mileageLedger';
+let editingIndex = null;
+
+/* Utils */
+function getLedger() {
+  const raw = localStorage.getItem(LEDGER_KEY);
+  return raw ? JSON.parse(raw) : [];
+}
+function saveLedger(arr) {
+  localStorage.setItem(LEDGER_KEY, JSON.stringify(arr));
+}
+
+/* Calculations */
+function calculateTotal() {
+  const s = parseFloat(startOdoInput.value);
+  const e = parseFloat(endOdoInput.value);
+  if (!isNaN(s) && !isNaN(e) && (e - s) >= 0) {
+    totalOdoInput.value = (e - s).toFixed(0);
+  } else {
+    totalOdoInput.value = '';
+  }
+}
+function calculateFuelCost() {
+  const litres = parseFloat(fuelLitresInput.value) || 0;
+  const pricePence = parseFloat(fuelPriceInput.value) || 0;
+  const cost = litres * (pricePence / 100); // convert pence -> £
+  fuelCostInput.value = isFinite(cost) && cost !== 0 ? cost.toFixed(2) : '';
+  return cost;
+}
+
+/* Wiring */
+startOdoInput.addEventListener('input', calculateTotal);
+endOdoInput.addEventListener('input', calculateTotal);
+fuelLitresInput.addEventListener('input', calculateFuelCost);
+fuelPriceInput.addEventListener('input', calculateFuelCost);
+
+saveBtn.addEventListener('click', saveEntry);
+clearBtn.addEventListener('click', () => clearForm(true));
+filterBtn.addEventListener('click', applyFilter);
+clearFilterBtn.addEventListener('click', clearFilter);
+csvBtn.addEventListener('click', exportCSV);
+xlsxBtn.addEventListener('click', exportExcel);
+pdfBtn.addEventListener('click', exportPDF);
+
+/* Render ledger */
+function renderLedger(ledger) {
+  ledgerBody.innerHTML = '';
+  ledger.forEach((trip, i) => {
+    const row = document.createElement('tr');
+    row.setAttribute('data-index', i);
+    const cell = (txt) => { const td = document.createElement('td'); td.textContent = txt; return td; };
+
+    row.appendChild(cell(trip.vehicleReg || ''));
+    row.appendChild(cell(trip.tripDate || ''));
+    row.appendChild(cell(trip.tripTime || ''));
+    row.appendChild(cell(trip.startOdo !== undefined && trip.startOdo !== '' ? trip.startOdo : ''));
+    row.appendChild(cell(trip.endOdo !== undefined && trip.endOdo !== '' ? trip.endOdo : ''));
+    row.appendChild(cell(trip.totalOdo !== undefined && trip.totalOdo !== '' ? trip.totalOdo : ''));
+    row.appendChild(cell(trip.fuelLitres !== undefined && trip.fuelLitres !== '' ? Number(trip.fuelLitres).toFixed(2) : ''));
+    row.appendChild(cell(trip.fuelPrice !== undefined && trip.fuelPrice !== '' ? Number(trip.fuelPrice).toFixed(2) : ''));
+    row.appendChild(cell(trip.fuelCost !== undefined ? Number(trip.fuelCost).toFixed(2) : ''));
+    row.appendChild(cell(trip.notes || ''));
+
+    const actionsTd = document.createElement('td');
+    const editBtn = document.createElement('button');
+    editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', () => startEdit(i));
+    const delBtn = document.createElement('button');
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', () => {
+      if (confirm('Delete this entry?')) deleteEntry(i);
+    });
+    actionsTd.appendChild(editBtn);
+    actionsTd.appendChild(delBtn);
+    row.appendChild(actionsTd);
+
+    ledgerBody.appendChild(row);
+  });
+  updateMonthlyTotals();
+}
+
+/* Save entry (allow optional odometer) */
+function saveEntry() {
+  // basic vehicle/date check
+  if (!vehicleRegInput.value.trim()) {
+    if (!confirm('Vehicle registration is blank. Save anyway?')) return;
+  }
+
+  // compute totals & cost from current inputs (so we don't rely on text fields)
+  const s = startOdoInput.value !== '' ? Number(startOdoInput.value) : '';
+  const e = endOdoInput.value !== '' ? Number(endOdoInput.value) : '';
+  const total = (s !== '' && e !== '' && !isNaN(s) && !isNaN(e)) ? Number((e - s).toFixed(0)) : '';
+  const litres = fuelLitresInput.value !== '' ? Number(fuelLitresInput.value) : '';
+  const pricePence = fuelPriceInput.value !== '' ? Number(fuelPriceInput.value) : '';
+  const costNum = (litres !== '' && pricePence !== '') ? Number((litres * (pricePence / 100)).toFixed(2)) : '';
+
+  const trip = {
+    vehicleReg: vehicleRegInput.value.trim(),
+    tripDate: tripDateInput.value || '',
+    tripTime: tripTimeInput.value || '',
+    startOdo: s !== '' ? s : '',
+    endOdo: e !== '' ? e : '',
+    totalOdo: total !== '' ? total : '',
+    fuelLitres: litres !== '' ? litres : '',
+    fuelPrice: pricePence !== '' ? pricePence : '',
+    fuelCost: costNum !== '' ? costNum : '',
+    notes: notesInput.value || ''
+  };
+
+  const ledger = getLedger();
+  if (editingIndex !== null && editingIndex >= 0 && editingIndex < ledger.length) {
+    ledger[editingIndex] = trip;
+    editingIndex = null;
+  } else {
+    ledger.push(trip);
+  }
+  saveLedger(ledger);
+  clearForm(true);
+  renderLedger(ledger);
+}
+
+/* Edit / Delete */
+function startEdit(index) {
+  const ledger = getLedger();
+  const trip = ledger[index];
+  if (!trip) return;
+  editingIndex = index;
+  vehicleRegInput.value = trip.vehicleReg || '';
+  tripDateInput.value = trip.tripDate || '';
+  tripTimeInput.value = trip.tripTime || '';
+  startOdoInput.value = trip.startOdo !== undefined ? trip.startOdo : '';
+  endOdoInput.value = trip.endOdo !== undefined ? trip.endOdo : '';
+  totalOdoInput.value = trip.totalOdo !== undefined ? trip.totalOdo : '';
+  fuelLitresInput.value = trip.fuelLitres !== undefined ? trip.fuelLitres : '';
+  fuelPriceInput.value = trip.fuelPrice !== undefined ? trip.fuelPrice : '';
+  fuelCostInput.value = trip.fuelCost !== undefined && trip.fuelCost !== '' ? Number(trip.fuelCost).toFixed(2) : '';
+  notesInput.value = trip.notes || '';
+}
+
+function deleteEntry(index) {
+  const ledger = getLedger();
+  if (index < 0 || index >= ledger.length) return;
+  ledger.splice(index, 1);
+  saveLedger(ledger);
+  renderLedger(ledger);
+}
+
+/* Filtering & totals */
+function applyFilter() {
+  const val = monthFilterInput.value; // YYYY-MM
+  const ledger = getLedger();
+  ledgerBody.querySelectorAll('tr').forEach(tr => {
+    const idx = Number(tr.getAttribute('data-index'));
+    const trip = ledger[idx];
+    const visible = !val || (trip.tripDate && trip.tripDate.startsWith(val));
+    tr.style.display = visible ? '' : 'none';
+  });
+  updateMonthlyTotals();
+}
+
+function clearFilter() {
+  monthFilterInput.value = '';
+  ledgerBody.querySelectorAll('tr').forEach(tr => tr.style.display = '');
+  updateMonthlyTotals();
+}
+
+function updateMonthlyTotals() {
+  const ledger = getLedger();
+  let miles = 0, cost = 0;
+  ledger.forEach((trip, i) => {
+    const row = ledgerBody.querySelector(`tr[data-index="${i}"]`);
+    if (!row) return;
+    if (row.style.display === 'none') return; // filtered out
+    miles += Number(trip.totalOdo) || 0;
+    cost += Number(trip.fuelCost) || 0;
+  });
+  monthlyTotalMileage.textContent = Math.round(miles);
+  monthlyTotalCost.textContent = cost.toFixed(2);
+}
+
+/* Clear form */
+function clearForm(resetDateTime = false) {
+  vehicleRegInput.value = '';
+  tripDateInput.value = '';
+  tripTimeInput.value = '';
+  startOdoInput.value = '';
+  endOdoInput.value = '';
+  totalOdoInput.value = '';
+  fuelLitresInput.value = '';
+  fuelPriceInput.value = '';
+  fuelCostInput.value = '';
+  notesInput.value = '';
+  editingIndex = null;
+  if (resetDateTime) setCurrentDateTime();
+}
+
+/* Date/time */
+function setCurrentDateTime() {
+  const now = new Date();
+  tripDateInput.value = now.toISOString().slice(0,10);
+  tripTimeInput.value = now.toTimeString().slice(0,5);
+}
+
+/* Exports: CSV, Excel, PDF (PDF uses ellipsize to avoid wrapping) */
+function exportCSV() {
+  const ledger = getLedger();
+  let csv = 'Daily Vehicle Mileage Tracker\n\n';
+  csv += `Monthly Totals: Mileage ${monthlyTotalMileage.textContent}, Fuel Cost £${monthlyTotalCost.textContent}\n\n`;
+  csv += 'Vehicle,Date,Time,Start Odo,End Odo,Mileage,Fuel (L),Price(p/L),Cost(£),Notes\n';
+  ledger.forEach((trip, i) => {
+    const rowEl = ledgerBody.querySelector(`tr[data-index="${i}"]`);
+    if (rowEl && rowEl.style.display === 'none') return; // skip filtered
+    const vals = [
+      trip.vehicleReg || '',
+      trip.tripDate || '',
+      trip.tripTime || '',
+      trip.startOdo !== '' && trip.startOdo !== undefined ? trip.startOdo : '',
+      trip.endOdo !== '' && trip.endOdo !== undefined ? trip.endOdo : '',
+      trip.totalOdo !== '' && trip.totalOdo !== undefined ? trip.totalOdo : '',
+      trip.fuelLitres !== '' && trip.fuelLitres !== undefined ? Number(trip.fuelLitres).toFixed(2) : '',
+      trip.fuelPrice !== '' && trip.fuelPrice !== undefined ? Number(trip.fuelPrice).toFixed(2) : '',
+      trip.fuelCost !== '' && trip.fuelCost !== undefined ? Number(trip.fuelCost).toFixed(2) : '',
+      trip.notes || ''
+    ];
+    const escaped = vals.map(v => `"${String(v).replace(/"/g,'""')}"`);
+    csv += escaped.join(',') + '\n';
+  });
+
+  const blob = new Blob([csv], {type: 'text/csv;charset=utf-8;'});
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'mileage.csv';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+function exportExcel() {
+  const ledger = getLedger();
+  const rows = [];
+  rows.push(['Daily Vehicle Mileage Tracker']);
+  rows.push([`Monthly Totals: Mileage ${monthlyTotalMileage.textContent}, Fuel Cost £${monthlyTotalCost.textContent}`]);
+  rows.push([]);
+  rows.push(['Vehicle','Date','Time','Start Odo','End Odo','Mileage','Fuel (L)','Price(p/L)','Cost(£)','Notes']);
+
+  ledger.forEach((trip, i) => {
+    const rowEl = ledgerBody.querySelector(`tr[data-index="${i}"]`);
+    if (rowEl && rowEl.style.display === 'none') return;
+    rows.push([
+      trip.vehicleReg || '',
+      trip.tripDate || '',
+      trip.tripTime || '',
+      trip.startOdo !== '' && trip.startOdo !== undefined ? trip.startOdo : '',
+      trip.endOdo !== '' && trip.endOdo !== undefined ? trip.endOdo : '',
+      trip.totalOdo !== '' && trip.totalOdo !== undefined ? trip.totalOdo : '',
+      trip.fuelLitres !== '' && trip.fuelLitres !== undefined ? Number(trip.fuelLitres) : '',
+      trip.fuelPrice !== '' && trip.fuelPrice !== undefined ? Number(trip.fuelPrice) : '',
+      trip.fuelCost !== '' && trip.fuelCost !== undefined ? Number(trip.fuelCost) : '',
+      trip.notes || ''
+    ]);
+  });
+
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws, 'Mileage Data');
+  XLSX.writeFile(wb, 'mileage.xlsx');
+}
+
+function exportPDF() {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF('l','pt','a4');
+  doc.setFontSize(14);
+  doc.text('Daily Vehicle Mileage Tracker', 40, 40);
+  doc.setFontSize(10);
+  doc.text(`Monthly Totals: Mileage ${monthlyTotalMileage.textContent}, Fuel Cost £${monthlyTotalCost.textContent}`, 40, 60);
+
+  // Build rows from ledger, skipping filtered rows:
+  const ledger = getLedger();
+  const rows = [];
+  ledger.forEach((trip, i) => {
+    const rowEl = ledgerBody.querySelector(`tr[data-index="${i}"]`);
+    if (rowEl && rowEl.style.display === 'none') return;
+    rows.push([
+      trip.vehicleReg || '',
+      trip.tripDate || '',
+      trip.tripTime || '',
+      trip.startOdo !== '' && trip.startOdo !== undefined ? String(trip.startOdo) : '',
+      trip.endOdo !== '' && trip.endOdo !== undefined ? String(trip.endOdo) : '',
+      trip.totalOdo !== '' && trip.totalOdo !== undefined ? String(trip.totalOdo) : '',
+      trip.fuelLitres !== '' && trip.fuelLitres !== undefined ? Number(trip.fuelLitres).toFixed(2) : '',
+      trip.fuelPrice !== '' && trip.fuelPrice !== undefined ? Number(trip.fuelPrice).toFixed(2) : '',
+      trip.fuelCost !== '' && trip.fuelCost !== undefined ? Number(trip.fuelCost).toFixed(2) : '',
+      trip.notes || ''
+    ]);
+  });
+
+  doc.autoTable({
+    head: [['Vehicle','Date','Time','Start','End','Mileage','Fuel (L)','Price(p/L)','Cost(£)','Notes']],
+    body: rows,
+    startY: 80,
+    styles: { fontSize: 8, overflow: 'ellipsize' },
+    columnStyles: {
+      0: {cellWidth: 60}, // Vehicle
+      1: {cellWidth: 60}, // Date
+      2: {cellWidth: 40}, // Time
+      3: {cellWidth: 45}, // Start
+      4: {cellWidth: 45}, // End
+      5: {cellWidth: 45}, // Mileage
+      6: {cellWidth: 55}, // Fuel L
+      7: {cellWidth: 55}, // Price
+      8: {cellWidth: 55}, // Cost
+      9: {cellWidth: 180} // Notes - fixed width, will ellipsize rather than wrap
+    },
+    theme: 'grid'
+  });
+
+  doc.save('mileage.pdf');
+}
+
+/* Init */
+document.addEventListener('DOMContentLoaded', () => {
+  renderLedger(getLedger());
+  setCurrentDateTime();
+});
+</script>
+</body>
+</html>
